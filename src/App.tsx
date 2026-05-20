@@ -11,9 +11,7 @@ import {
   Shield,
   Loader2,
   ChevronRight,
-  Monitor,
-  ArrowUp,
-  ArrowDown
+  Monitor
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
@@ -42,21 +40,25 @@ export default function App() {
   const [competing, setCompeting] = useState(false);
   const [verifyingCompetitor, setVerifyingCompetitor] = useState<string | null>(null);
 
-  const [prevMainDomainMatrixRanks, setPrevMainDomainMatrixRanks] = useState<Record<string, number>>({});
-  const [prevCompetitionData, setPrevCompetitionData] = useState<CompetitionData[]>([]);
-  const [savedSlots, setSavedSlots] = useState<{ [key: number]: { domain: string, da: number, rankings: Record<string, number>, prevRankings?: Record<string, number> } }>({});
+  interface SavedDomain {
+    domain: string;
+    da?: number;
+    rankings: Record<string, number>;
+  }
+  const [savedDomains, setSavedDomains] = useState<SavedDomain[]>([]);
 
-  const saveToSlot = (slot: number) => {
-    if (!domain || Object.keys(mainDomainMatrixRanks).length === 0) return;
-    setSavedSlots(prev => ({
-      ...prev,
-      [slot]: {
-        domain,
-        da: metrics?.da || 0,
-        rankings: { ...mainDomainMatrixRanks },
-        prevRankings: prev[slot]?.domain === domain ? { ...prev[slot].rankings } : undefined
+  const handleSaveDomainSlot = (domainToSave: string, da: number | undefined, rankings: Record<string, number>) => {
+    setSavedDomains(prev => {
+      if (prev.length >= 10 && !prev.some(d => d.domain === domainToSave)) return prev;
+      if (prev.some(d => d.domain === domainToSave)) {
+         return prev.map(d => d.domain === domainToSave ? { ...d, da, rankings: { ...d.rankings, ...rankings } } : d);
       }
-    }));
+      return [...prev, { domain: domainToSave, da, rankings: { ...rankings } }];
+    });
+  };
+
+  const handleRemoveSavedDomain = (domainToRemove: string) => {
+    setSavedDomains(prev => prev.filter(d => d.domain !== domainToRemove));
   };
 
   const handleAnalyze = async () => {
@@ -73,13 +75,14 @@ export default function App() {
       // Step 1: Broad Domain Analysis
       const analysisResponse = await ai.models.generateContent({
         model: "gemini-3-flash-preview",
-        contents: `Analyze the SEO landscape for "${domain}" in "${location}". 
-        Provide realistic metrics and ranking keywords.
+        contents: `Analyze the real SEO landscape for the domain "${domain}" in the geographic location "${location}". 
+        Use Google Search to find real metrics (like estimated Domain Authority) and actual ranking keywords for "${domain}" in "${location}".
         Focus on the specific industry/niche of the domain (e.g., if it sells water filters, focus on hydration/filtration).
-        Also identify 8-10 direct commercial competitors (brands, ecommerce, or b2b sites). 
+        Also identify 8-10 direct commercial competitors (brands, ecommerce, or b2b sites) that actually rank for similar keywords. 
         Categorize each competitor as 'ecommerce', 'b2b', or 'brand'.
         IMPORTANT: Do NOT include news sites, social media, or aggregator platforms (like Reddit, Pinterest, Amazon, Yelp, etc.).`,
         config: {
+          tools: [{ googleSearch: {} }],
           responseMimeType: "application/json",
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseSchema: {
@@ -150,9 +153,11 @@ export default function App() {
     try {
       const serpResponse = await ai.models.generateContent({
         model: "gemini-3-flash-preview",
-        contents: `Generate a simulated Google SERP result list for the keyword "${kw}" in "${location}". 
-        Provide 10 high-quality, realistic results (titles, snippets, and domains).`,
+        contents: `Perform an actual search on Google to find the live organic search results for the keyword "${kw}" targeting searchers specifically in "${location}".
+        Analyze the retrieved search index listings carefully to populate the top 10 search result links.
+        Provide accurate ranking positions (1 to 10), titles, target links, and descriptive snippets matching the real Google search results.`,
         config: {
+          tools: [{ googleSearch: {} }],
           responseMimeType: "application/json",
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseSchema: {
@@ -184,20 +189,23 @@ export default function App() {
     try {
       // Limit to prevent excessive token output/JSON parsing failures
       const effectiveKeywords = selectedMatrixKeywords.slice(0, 15);
-      const effectiveCompetitors = trackedCompetitors.slice(0, 5);
+      
+      // Combine tracked competitors and saved domains for analysis so saved domains stay updated with new keywords
+      const allToCheck = Array.from(new Set([...trackedCompetitors, ...savedDomains.map(sd => sd.domain)])).slice(0, 10);
 
       const response = await ai.models.generateContent({ 
         model: "gemini-3-flash-preview",
-        contents: `Compare the main domain "${domain}" with competitors: ${effectiveCompetitors.join(', ')}.
-        For EACH keyword in this list: ${effectiveKeywords.join(', ')}.
-        Determine the realistic Google Search position for EACH competitor AND for the main domain "${domain}" specifically in "${location}".
-        Also provide a Domain Authority (DA) for each competitor.
+        contents: `You are an SEO rank auditing agent. Perform a series of live Google searches for the following market keywords targeting user queries in "${location}": ${effectiveKeywords.join(', ')}.
+        Identify the actual real-world organic ranking engine positions for the main domain "${domain}" and are relative comparison domains: ${allToCheck.join(', ')}.
+        Determine where each of these domains actually positions (1 through 99, use 99 if not found in search results or unranked) for each of these keywords using the search grounding engine.
+        Also provide a Domain Authority (DA) estimation reflecting their actual SEO footprint.
         
         Strictly evaluate based on brand/ecommerce presence. Do not include news or aggregators in your logic.
         Return a JSON object containing:
-        1. "mainRanks": A map of { keyword: rank } for "${domain}".
-        2. "competitors": A JSON array where each object corresponds to a competitor and includes their domain, DA, and a map of { keyword: rank }.`,
+        1. "mainRanks": A map of { keyword: rank } representing the actual SERP positions for "${domain}".
+        2. "competitors": A JSON array where each object corresponds to an evaluated domain and includes their domain, da, and a map of { keyword: rank } representing their actual Google SERP ranking positions.`,
         config: {
+          tools: [{ googleSearch: {} }],
           responseMimeType: "application/json",
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseSchema: {
@@ -233,10 +241,21 @@ export default function App() {
       
       try {
         const data = JSON.parse(rawText);
-        setPrevCompetitionData(competitionData);
-        setPrevMainDomainMatrixRanks(mainDomainMatrixRanks);
-        setCompetitionData(data.competitors);
+        setCompetitionData(data.competitors.filter((c: any) => trackedCompetitors.some(tc => tc.toLowerCase() === c.domain.toLowerCase())));
         setMainDomainMatrixRanks(data.mainRanks);
+        
+        // Also update saved domains so their rankings persist/update for current keywords
+        setSavedDomains(prev => prev.map(sd => {
+          const compMatch = data.competitors.find((c: any) => 
+             c.domain.toLowerCase() === sd.domain.toLowerCase() || 
+             c.domain.toLowerCase().includes(sd.domain.replace(/^https?:\/\//,'').replace(/^www\./,'').toLowerCase()) ||
+             sd.domain.toLowerCase().includes(c.domain.replace(/^https?:\/\//,'').replace(/^www\./,'').toLowerCase())
+          );
+          if (compMatch) {
+             return { ...sd, da: compMatch.da || sd.da, rankings: { ...sd.rankings, ...compMatch.rankings } };
+          }
+          return sd;
+        }));
       } catch (parseErr) {
         console.error("Malformed JSON detected. Truncating large response logs.");
         console.log("Raw Response start:", rawText.slice(0, 500));
@@ -260,13 +279,15 @@ export default function App() {
       
       const response = await ai.models.generateContent({ 
         model: "gemini-3-flash-preview",
-        contents: `Perform a strict SERP ranking and Domain Authority verification for competitor "${compDomain}" compared strictly against the main domain "${domain}" in location "${location}".
-        Evaluate exactly these market vectors/keywords: ${effectiveKeywords.join(', ')}.
-        Determine the realistic Google Search position for "${compDomain}" for each keyword.
+        contents: `Perform a strict live Google SERP ranking lookup and Domain Authority verification for competitor "${compDomain}" compared strictly against the main domain "${domain}" in location "${location}".
+        Conduct searches for these exact organic queries: ${effectiveKeywords.join(', ')}.
+        Determine their actual live Google Search organic ranking positions using search grounding indices.
         Return a JSON object containing:
         1. "da": The Domain Authority of "${compDomain}".
-        2. "rankings": A map of { keyword: rank } representing the SERP ranking position for "${compDomain}".`,
+        2. "rankings": A map of { keyword: rank } representing the actual live SERP organic ranking position for "${compDomain}".
+        3. "mainRanks": A map of { keyword: rank } representing the actual live SERP organic ranking position for "${domain}".`,
         config: {
+          tools: [{ googleSearch: {} }],
           responseMimeType: "application/json",
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseSchema: {
@@ -276,9 +297,13 @@ export default function App() {
               rankings: {
                 type: Type.OBJECT,
                 additionalProperties: { type: Type.NUMBER }
+              },
+              mainRanks: {
+                type: Type.OBJECT,
+                additionalProperties: { type: Type.NUMBER }
               }
             },
-            required: ["da", "rankings"]
+            required: ["da", "rankings", "mainRanks"]
           }
         }
       });
@@ -286,7 +311,11 @@ export default function App() {
       const rawText = response.text || "";
       if (rawText) {
         const data = JSON.parse(rawText);
-        setPrevCompetitionData(competitionData);
+        setMainDomainMatrixRanks(prev => ({
+          ...prev,
+          ...(data.mainRanks || {})
+        }));
+        
         setCompetitionData(prev => {
           const newData = [...prev];
           const existingIdx = newData.findIndex(c => 
@@ -310,6 +339,17 @@ export default function App() {
           }
           return newData;
         });
+        
+        setSavedDomains(prev => prev.map(sd => {
+          if (
+             sd.domain.toLowerCase() === compDomain.toLowerCase() || 
+             sd.domain.toLowerCase().includes(compDomain.replace(/^https?:\/\//,'').replace(/^www\./,'').toLowerCase()) ||
+             compDomain.toLowerCase().includes(sd.domain.replace(/^https?:\/\//,'').replace(/^www\./,'').toLowerCase())
+          ) {
+             return { ...sd, da: data.da || sd.da, rankings: { ...sd.rankings, ...data.rankings } };
+          }
+          return sd;
+        }));
       }
     } catch (err) {
       console.error("Verification failed for", compDomain, err);
@@ -583,37 +623,35 @@ export default function App() {
                     </div>
                     
                     <div className="overflow-x-auto custom-scrollbar no-scrollbar-x">
-                      <div className="flex gap-2 items-center mb-4 pb-2 border-b border-zinc-800/50">
-                        <span className="text-[9px] text-zinc-500 uppercase font-black tracking-widest pl-1">Save to Slot:</span>
-                        {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(slot => (
-                          <button 
-                            key={slot} 
-                            onClick={() => saveToSlot(slot)} 
-                            className={`px-2.5 py-1.5 text-[8px] font-black uppercase tracking-widest rounded-sm transition-all shadow-sm ${savedSlots[slot] ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-600/40' : 'bg-zinc-800/40 text-zinc-500 border border-zinc-800 hover:bg-zinc-800 hover:text-zinc-300'}`}
-                          >
-                            Slot {slot} {savedSlots[slot] ? `• ${savedSlots[slot].domain}` : ''}
-                          </button>
-                        ))}
-                      </div>
-
                       <table className="w-full text-left text-sm border-separate border-spacing-y-1.5">
                          <thead>
                            <tr className="text-[10px] uppercase font-bold text-zinc-500">
                              <th className="pb-3 px-3 min-w-[200px] font-black italic text-indigo-400/50">Market Vector</th>
                              <th className="pb-3 px-3 text-center bg-indigo-600/20 rounded-t-xl border-x border-t border-indigo-500/40 min-w-[120px] shadow-[inset_0_1px_1px_rgba(255,255,255,0.05)]">
-                               <div className="truncate max-w-[100px] mx-auto">{domain}</div>
-                               <div className="text-zinc-400 mt-1 text-[7px] tracking-widest opacity-70 font-mono font-medium">CORE • DA {metrics?.da}</div>
+                               <div className="flex flex-col items-center gap-1.5">
+                                 <div className="truncate max-w-[100px] mx-auto">{domain}</div>
+                                 <div className="text-zinc-400 mt-1 text-[7px] tracking-widest opacity-70 font-mono font-medium">CORE • DA {metrics?.da}</div>
+                                 <button 
+                                   onClick={() => handleSaveDomainSlot(domain, metrics?.da, mainDomainMatrixRanks)}
+                                   disabled={savedDomains.some(d => d.domain === domain) || savedDomains.length >= 10}
+                                   className="mt-1 text-[7px] bg-indigo-500/20 border border-indigo-500/30 hover:bg-indigo-500/40 text-indigo-300 disabled:opacity-50 transition-all uppercase font-black tracking-widest px-2 py-1 rounded-sm w-full text-center"
+                                 >
+                                   {savedDomains.some(d => d.domain === domain) ? 'Saved' : 'Save to Slot'}
+                                 </button>
+                               </div>
                              </th>
-                             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter(s => savedSlots[s]).map(slot => {
-                               const slotData = savedSlots[slot];
-                               return (
-                                 <th key={`slot-th-${slot}`} className="pb-3 px-3 text-center min-w-[120px] border-l border-indigo-500/10">
-                                   <div className="text-[6px] text-indigo-400 font-black uppercase tracking-widest mb-1 bg-indigo-500/10 inline-block px-1.5 py-0.5 rounded-full">Slot {slot}</div>
-                                   <div className="truncate max-w-[100px] mx-auto group-hover:text-white transition-colors">{slotData.domain}</div>
-                                   <div className="text-zinc-600 mt-1 text-[7px] tracking-tighter uppercase font-mono font-bold">DA {slotData.da || '--'}</div>
-                                 </th>
-                               )
-                             })}
+                             {savedDomains.map((savedDoc, idx) => (
+                               <th key={`saved-head-${idx}`} className="pb-3 px-3 text-center bg-emerald-600/10 border-x border-t border-emerald-500/30 min-w-[120px] group relative">
+                                 <div className="flex flex-col items-center gap-1.5">
+                                   <div className="truncate max-w-[100px] mx-auto text-emerald-100">{savedDoc.domain}</div>
+                                   <div className="text-emerald-500/70 mt-0.5 text-[7px] tracking-tighter uppercase font-mono font-bold">DA {savedDoc.da || '--'}</div>
+                                   <div className="flex w-full gap-1 mt-1">
+                                     <div className="text-[7px] bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 uppercase font-black px-2 py-1 flex-1 text-center rounded-sm">Slot {idx + 1}</div>
+                                     <button onClick={() => handleRemoveSavedDomain(savedDoc.domain)} className="text-[7px] bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/30 text-rose-400 uppercase font-black px-2 py-1 rounded-sm transition-colors">X</button>
+                                   </div>
+                                 </div>
+                               </th>
+                             ))}
                            {trackedCompetitors.map((compDomain, idx) => {
                              const comp = competitionData.find(c => 
                                c.domain.toLowerCase() === compDomain.toLowerCase() || 
@@ -645,8 +683,7 @@ export default function App() {
                              const keywordValue = kw.keyword || (kw as any).term;
                              const currentMainRank = mainDomainMatrixRanks[keywordValue] || kw.rank;
                              
-                             const isLeader = !competitionData.some(comp => (comp.rankings[keywordValue] || 99) < currentMainRank) 
-                               && ![1,2,3,4,5,6,7,8,9,10].some(s => savedSlots[s] && (savedSlots[s].rankings[keywordValue] || 99) < currentMainRank);
+                             const isLeader = !competitionData.some(comp => (comp.rankings[keywordValue] || 99) < currentMainRank) && !savedDomains.some(sd => (sd.rankings[keywordValue] || 99) < currentMainRank);
 
                              const getHeatmapColor = (rank: number) => {
                                if (rank <= 3) return 'bg-emerald-500/10 border-emerald-500/30';
@@ -654,9 +691,6 @@ export default function App() {
                                if (rank <= 20) return 'bg-amber-500/5 border-amber-500/20';
                                return 'bg-zinc-900/40 border-zinc-800/50';
                              };
-
-                             const prevMainRank = prevMainDomainMatrixRanks[keywordValue];
-                             const mainRankDiff = prevMainRank ? prevMainRank - currentMainRank : 0;
 
                              return (
                                <tr key={idx} className="group/row">
@@ -674,39 +708,57 @@ export default function App() {
                                      <div className={`text-sm font-black inline-flex items-center justify-center w-full font-mono ${currentMainRank <= 3 ? 'text-emerald-400' : currentMainRank <= 10 ? 'text-emerald-500/80' : 'text-zinc-400'}`}>
                                        #{currentMainRank}
                                      </div>
-                                     {mainRankDiff !== 0 && (
-                                       <span className={`text-[9px] font-black flex items-center absolute bottom-1 left-1.5 ${mainRankDiff > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                         {mainRankDiff > 0 ? <ArrowUp size={8} /> : <ArrowDown size={8} />} {Math.abs(mainRankDiff)}
-                                       </span>
-                                     )}
-                                     {isLeader && (competitionData.length > 0 || Object.keys(savedSlots).length > 0) && (
+                                     {isLeader && competitionData.length > 0 && (
                                        <div className="absolute top-1 right-1">
                                          <span className="text-[6px] text-white font-black uppercase tracking-tight bg-indigo-600 px-1 rounded-sm shadow-sm ring-1 ring-white/20">LEADER</span>
                                        </div>
                                      )}
                                    </div>
                                  </td>
-                                 {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter(s => savedSlots[s]).map(slot => {
-                                   const slotData = savedSlots[slot];
-                                   const slotRank = slotData.rankings[keywordValue] || 99;
-                                   const prevSlotRank = slotData.prevRankings?.[keywordValue];
-                                   const slotDiff = prevSlotRank ? prevSlotRank - slotRank : 0;
-                                   const rankColor = slotRank <= 3 ? 'text-emerald-400' : slotRank <= 10 ? 'text-emerald-500/70' : slotRank <= 30 ? 'text-zinc-400' : 'text-zinc-600';
+                                 {savedDomains.map((savedDoc, sIdx) => {
+                                   const savedRank = savedDoc.rankings[keywordValue] || 99;
+                                   const diff = currentMainRank - savedRank;
+                                   const rankColor = savedRank <= 3 ? 'text-emerald-400' : savedRank <= 10 ? 'text-emerald-500/70' : savedRank <= 30 ? 'text-zinc-400' : 'text-zinc-600';
                                    
                                    return (
-                                     <td key={`slot-td-${slot}`} className={`py-4 px-3 text-center border-y border-zinc-900 border-l border-indigo-500/10 transition-all ${getHeatmapColor(slotRank)}`}>
-                                        <div className="flex flex-col items-center gap-1 relative">
-                                          <span className={`text-[13px] font-black font-mono ${rankColor}`}>
-                                            {slotRank > 98 ? '99+' : slotRank}
-                                          </span>
-                                          {slotDiff !== 0 && (
-                                            <span className={`text-[8px] font-black flex items-center gap-0.5 absolute bottom-0 left-0 ${slotDiff > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                              {slotDiff > 0 ? <ArrowUp size={8} /> : <ArrowDown size={8} />} {Math.abs(slotDiff)}
-                                            </span>
-                                          )}
-                                        </div>
+                                     <td 
+                                        key={`saved-cell-${sIdx}`} 
+                                        className={(() => {
+                                          const savedRanks = savedDomains.map(sd => sd.rankings[keywordValue] || 99).filter(r => r < 99);
+                                          const bestSavedRank = savedRanks.length > 0 ? Math.min(...savedRanks) : 99;
+                                          const isBestSavedForKeyword = savedRank < 99 && savedRank === bestSavedRank;
+                                          return isBestSavedForKeyword
+                                            ? `py-4 px-3 text-center border-2 border-amber-500 bg-amber-500/15 relative transition-all shadow-[0_0_15px_rgba(245,158,11,0.25)]`
+                                            : `py-4 px-3 text-center border-x border-emerald-500/20 border-y border-emerald-500/5 transition-all ${getHeatmapColor(savedRank)}`;
+                                        })()}
+                                      >
+                                         <div className="flex flex-col items-center gap-1 relative">
+                                            {(() => {
+                                              const savedRanks = savedDomains.map(sd => sd.rankings[keywordValue] || 99).filter(r => r < 99);
+                                              const bestSavedRank = savedRanks.length > 0 ? Math.min(...savedRanks) : 99;
+                                              const isBestSavedForKeyword = savedRank < 99 && savedRank === bestSavedRank;
+                                              
+                                              return (
+                                                <>
+                                                  <span className={`text-[13px] font-black font-mono ${isBestSavedForKeyword ? 'text-amber-400 font-extrabold' : rankColor}`}>
+                                                    {savedRank > 98 ? '99+' : savedRank}
+                                                  </span>
+                                                  {isBestSavedForKeyword && (
+                                                    <span className="text-[6px] text-zinc-950 bg-gradient-to-r from-amber-400 to-amber-500 font-extrabold px-1.5 py-0.5 rounded shadow-sm tracking-tighter shrink-0 select-none">
+                                                      ★ BEST
+                                                    </span>
+                                                  )}
+                                                  {diff !== 0 && savedRank !== 99 && currentMainRank !== 99 && !isBestSavedForKeyword && (
+                                                    <div className={`flex items-center px-1.5 py-0.5 rounded-md text-[7px] font-black uppercase tracking-tighter ${diff > 0 ? 'bg-rose-500/10 border border-rose-500/20 text-rose-500' : 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-500'}`}>
+                                                      {diff > 0 ? `-${Math.abs(diff)} Gap` : `+${Math.abs(diff)} Adv`}
+                                                    </div>
+                                                  )}
+                                                </>
+                                              );
+                                            })()}
+                                         </div>
                                      </td>
-                                   )
+                                   );
                                  })}
                                  {trackedCompetitors.map((compDomain, cIdx) => {
                                    const comp = competitionData.find(c => 
@@ -715,15 +767,6 @@ export default function App() {
                                      compDomain.toLowerCase().includes(c.domain.replace(/^https?:\/\//,'').replace(/^www\./,'').toLowerCase())
                                    );
                                    const compRank = comp ? (comp.rankings[keywordValue] || comp.rankings[kw.keyword] || 99) : 99;
-
-                                   const prevComp = prevCompetitionData.find(c => 
-                                     c.domain.toLowerCase() === compDomain.toLowerCase() || 
-                                     c.domain.toLowerCase().includes(compDomain.replace(/^https?:\/\//,'').replace(/^www\./,'').toLowerCase()) ||
-                                     compDomain.toLowerCase().includes(c.domain.replace(/^https?:\/\//,'').replace(/^www\./,'').toLowerCase())
-                                   );
-                                   const prevCompRank = prevComp ? (prevComp.rankings[keywordValue] || prevComp.rankings[kw.keyword] || 99) : null;
-                                   const compHistDiff = prevCompRank ? prevCompRank - compRank : 0;
-
                                    const isLast = cIdx === trackedCompetitors.length - 1;
                                    const diff = currentMainRank - compRank;
                                    
@@ -732,16 +775,9 @@ export default function App() {
                                    return (
                                      <td key={cIdx} className={`py-4 px-3 text-center border-y border-zinc-900 group-hover/row:bg-zinc-900/60 transition-all ${getHeatmapColor(compRank)} ${isLast ? 'rounded-r-xl border-r border-zinc-800/50' : ''}`}>
                                         <div className="flex flex-col items-center gap-1">
-                                          <div className="relative flex flex-col items-center">
-                                            <span className={`text-[13px] font-black font-mono ${rankColor}`}>
-                                              {comp ? (compRank > 98 ? '99+' : compRank) : '--'}
-                                            </span>
-                                            {compHistDiff !== 0 && (
-                                              <span className={`text-[8px] font-black flex items-center absolute -top-1 -right-3 ${compHistDiff > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                                {compHistDiff > 0 ? <ArrowUp size={8} /> : <ArrowDown size={8} />} {Math.abs(compHistDiff)}
-                                              </span>
-                                            )}
-                                          </div>
+                                          <span className={`text-[13px] font-black font-mono ${rankColor}`}>
+                                            {comp ? (compRank > 98 ? '99+' : compRank) : '--'}
+                                          </span>
                                           {comp && diff !== 0 && (
                                             <div className={`flex items-center px-1.5 py-0.5 rounded-md text-[7px] font-black uppercase tracking-tighter ${diff > 0 ? 'bg-rose-500/10 border border-rose-500/20 text-rose-500' : 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-500'}`}>
                                               {diff > 0 ? `-${Math.abs(diff)} Gap` : `+${Math.abs(diff)} Adv`}
@@ -767,6 +803,48 @@ export default function App() {
                                     <span className="text-[7px] text-zinc-500 uppercase font-black tracking-tight">Avg Rank</span>
                                   </div>
                                </td>
+                               {savedDomains.map((savedDoc, sIdx) => {
+                                  const selectedKws = keywords.filter(kw => selectedMatrixKeywords.includes(kw.keyword || (kw as any).term));
+                                  const avgRank = Math.round(selectedKws.reduce((acc, kw) => {
+                                    const r = savedDoc.rankings[kw.keyword || (kw as any).term] || 99;
+                                    return acc + r;
+                                  }, 0) / (selectedMatrixKeywords.length || 1));
+                                  
+                                  return (
+                                    <td key={`saved-sum-${sIdx}`} 
+                                        className={(() => {
+                                          const allAverages = savedDomains.map(sd => {
+                                            return Math.round(selectedKws.reduce((acc, kw) => acc + (sd.rankings[kw.keyword || (kw as any).term] || 99), 0) / (selectedKws.length || 1));
+                                          });
+                                          const minAverage = allAverages.length > 0 ? Math.min(...allAverages.filter(a => a < 99)) : 99;
+                                          const isBestOverall = avgRank < 99 && avgRank === minAverage;
+                                          return isBestOverall
+                                            ? "py-4 px-3 text-center bg-amber-500/15 border-2 border-amber-400 font-mono shadow-[0_0_15px_rgba(245,158,11,0.25)] relative"
+                                            : "py-4 px-3 text-center bg-emerald-900/10 border-x border-emerald-500/30 border-y border-emerald-500/20 font-mono";
+                                        })()}
+                                      >
+                                        <div className="flex flex-col">
+                                          {(() => {
+                                            const allAverages = savedDomains.map(sd => {
+                                              return Math.round(selectedKws.reduce((acc, kw) => acc + (sd.rankings[kw.keyword || (kw as any).term] || 99), 0) / (selectedKws.length || 1));
+                                            });
+                                            const minAverage = allAverages.length > 0 ? Math.min(...allAverages.filter(a => a < 99)) : 99;
+                                            const isBestOverall = avgRank < 99 && avgRank === minAverage;
+                                            return (
+                                              <>
+                                                <span className={`text-xs font-black ${isBestOverall ? 'text-amber-400 font-extrabold drop-shadow-[0_0_6px_rgba(245,158,11,0.3)] text-[13px]' : 'text-emerald-500/80'}`}>
+                                                  {avgRank || '--'}
+                                                </span>
+                                                <span className={`text-[7px] uppercase font-black tracking-tight ${isBestOverall ? 'text-amber-400 font-black' : 'text-emerald-600/80'}`}>
+                                                  {isBestOverall ? '🏆 Best Avg' : 'Avg Rank'}
+                                                </span>
+                                              </>
+                                            );
+                                          })()}
+                                        </div>
+                                    </td>
+                                  );
+                               })}
                                {trackedCompetitors.map((compDomain, cIdx) => {
                                  const comp = competitionData.find(c => 
                                    c.domain.toLowerCase() === compDomain.toLowerCase() || 
